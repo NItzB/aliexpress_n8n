@@ -1,0 +1,220 @@
+{
+    "name": "3. AliExpress Publisher (Main Group)",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "field": "hours",
+                            "hoursInterval": 3
+                        }
+                    ]
+                }
+            },
+            "id": "1",
+            "name": "Schedule Trigger",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.2,
+            "position": [
+                100,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "read",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "options": {}
+            },
+            "id": "2",
+            "name": "Read Google Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                300,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Filter: only process rows where status is '✅ Approved'\nconst items = $input.all();\nconst approved = items.filter(item => {\n  const status = (item.json.status || '').toString().trim();\n  return status === '✅ Approved';\n});\n\nif (approved.length === 0) {\n  return [];\n}\n\n// Just take the first approved one to publish to avoid spamming\nreturn [approved[0]];"
+            },
+            "id": "3",
+            "name": "Find Approved Row",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                500,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// ==========================================\n// SAFETY CONFIG - WhatsApp Target Group\n// ==========================================\nconst MAIN_GROUP_ID = '120363424254733127@g.us';\n// Group name: המציאות של ליאת\n// ==========================================\n\n// --- SAFETY CHECKS ---\nif (!MAIN_GROUP_ID) {\n  throw new Error('SAFETY STOP: MAIN_GROUP_ID is empty!');\n}\nif (!MAIN_GROUP_ID.endsWith('@g.us')) {\n  throw new Error('SAFETY STOP: MAIN_GROUP_ID must end with @g.us');\n}\n\n// --- Get data from previous nodes ---\nconst sheetsData = $input.item.json;\nconst imageUrl = sheetsData.image_url || '';\n// To safely read the column regardless of space handling by n8n:\nconst finalTextObj = sheetsData['Generated Text'] || sheetsData.Generated_Text || sheetsData.generated_text || '';\nconst rowNumber = sheetsData.row_number || sheetsData['__rowIndex'];\n\n// Clean up the text: Remove the '#R...' tracking hash from the final published post\nlet cleanText = finalTextObj.replace(/\\n*#R\\d+\\s*$/, '').trim();\n\nif (!cleanText) {\n  throw new Error('SAFETY STOP: No Generated Text found in Google Sheet for this row! Ensure Workflow 1 generated it.');\n}\n\n// Build the API body\nlet apiBody;\nlet endpoint;\nif (imageUrl) {\n  endpoint = 'sendMedia';\n  apiBody = JSON.stringify({\n    number: MAIN_GROUP_ID,\n    mediatype: 'image',\n    media: imageUrl,\n    caption: cleanText\n  });\n} else {\n  endpoint = 'sendText';\n  apiBody = JSON.stringify({\n    number: MAIN_GROUP_ID,\n    text: cleanText\n  });\n}\n\nreturn [{\n  json: {\n    endpoint: endpoint,\n    apiBody: apiBody,\n    productName: sheetsData.product_name,\n    rowNumber: rowNumber\n  }\n}];"
+            },
+            "id": "4",
+            "name": "Prepare Final Send",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                700,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=http://evolution-api:8080/message/{{ $json.endpoint }}/AffiliateBot",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "apikey",
+                            "value": "my_secure_whatsapp_api_key_123"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={{ $json.apiBody }}",
+                "options": {}
+            },
+            "id": "5",
+            "name": "Send to Main Group",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                900,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "update",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "row_number": "={{ $('Prepare Final Send').item.json.rowNumber }}",
+                        "status": "=🚀 Published"
+                    },
+                    "matchingColumns": [
+                        "row_number"
+                    ],
+                    "schema": [
+                        {
+                            "id": "row_number",
+                            "displayName": "row_number",
+                            "required": false,
+                            "defaultMatch": true,
+                            "display": true,
+                            "type": "number",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "status",
+                            "displayName": "status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "6",
+            "name": "Mark Published",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                1100,
+                300
+            ]
+        }
+    ],
+    "pinData": {},
+    "connections": {
+        "Schedule Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Read Google Sheet",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Read Google Sheet": {
+            "main": [
+                [
+                    {
+                        "node": "Find Approved Row",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Find Approved Row": {
+            "main": [
+                [
+                    {
+                        "node": "Prepare Final Send",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Prepare Final Send": {
+            "main": [
+                [
+                    {
+                        "node": "Send to Main Group",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send to Main Group": {
+            "main": [
+                [
+                    {
+                        "node": "Mark Published",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "active": false,
+    "settings": {}
+}

@@ -1,0 +1,277 @@
+{
+    "name": "2. AliExpress Listener (HITL)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "whatsapp-webhook",
+                "responseMode": "onReceived",
+                "options": {}
+            },
+            "id": "1",
+            "name": "Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1,
+            "position": [
+                100,
+                300
+            ],
+            "webhookId": "whatsapp-listener-12345"
+        },
+        {
+            "parameters": {
+                "jsCode": "const payload = $input.item.json.body || $input.item.json;\nif (!payload) return [{json:{debug:'No payload found'}}];\nif (!payload.data) return [{json:{debug:'No payload.data found'}}];\n\nconst msgData = payload.data;\nconst message = msgData.message;\nif (!message) return [{json:{debug:'No message object found'}}];\n\nconst replyText = \n  (message.extendedTextMessage && message.extendedTextMessage.text) ||\n  message.conversation || '';\n\nlet quotedText = '';\nlet quotedMessageObj = null;\nif (msgData.contextInfo && msgData.contextInfo.quotedMessage) {\n  quotedMessageObj = msgData.contextInfo.quotedMessage;\n} else if (message.extendedTextMessage && message.extendedTextMessage.contextInfo && message.extendedTextMessage.contextInfo.quotedMessage) {\n  quotedMessageObj = message.extendedTextMessage.contextInfo.quotedMessage;\n}\n\nif (quotedMessageObj) {\n  quotedText = (quotedMessageObj.imageMessage && quotedMessageObj.imageMessage.caption) || \n               quotedMessageObj.conversation || \n               (quotedMessageObj.extendedTextMessage && quotedMessageObj.extendedTextMessage.text) || '';\n}\n\nif (!replyText) return [{json:{debug:'No reply text picked up'}}];\nif (!quotedText) return [{json:{debug:'No quoted text picked up', quotedMessageObj: !!quotedMessageObj}}];\n\nconst rowMatch = quotedText.match(/#R(\\d+)/);\nif (!rowMatch) return [{json:{debug:'No #R[number] found in quoted text', quotedText: quotedText}}];\n\nconst rowNumber = parseInt(rowMatch[1], 10);\nconst commandLower = replyText.toLowerCase().trim();\n\nlet action = '';\nlet feedback = '';\n\nif (commandLower.startsWith('approve') || commandLower.startsWith('מאושר') || commandLower.startsWith('אושר') || commandLower === 'yes') {\n  action = 'approve';\n} else if (commandLower.startsWith('reject') || commandLower.startsWith('לא מאושר') || commandLower.startsWith('no')) {\n  action = 'reject';\n  feedback = commandLower.replace(/^(reject|לא מאושר|no)\\b/i, '').trim();\n  feedback = feedback.replace(/^[:\\-\\s]+/, '').trim();\n}\n\nif (!action) return [{json:{debug:`Action word not recognized: ${commandLower}`}}];\n\nreturn [{\n  json: {\n    action: action,\n    rowNumber: rowNumber,\n    feedback: feedback\n  }\n}];"
+            },
+            "id": "2",
+            "name": "Parse Webhook",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                300,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "read",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "options": {}
+            },
+            "id": "6",
+            "name": "Read Google Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                500,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// We receive multiple items from the Read Google Sheet node.\n// We need to find the one where the physical row number matches the `#RX` from the webhook.\n// n8n exposes the row number in `item.json.row_number` or we can find it by index.\n\nconst sheetRows = $input.all();\nconst parsedAction = $('Parse Webhook').first().json;\n\nif (parsedAction.debug) {\n  return []; // Stop if webhook parsing failed\n}\n\nconst targetRowNumber = parsedAction.rowNumber;\n\n// Find the row. If n8n automatically extracts 'row_number' from the sheet, use it.\n// Otherwise, n8n injects `item.json.row_number` under the hood.\nlet targetRow = sheetRows.find(item => item.json.row_number === targetRowNumber);\n\nif (!targetRow) {\n  throw new Error(`SAFETY STOP: Could not find row number ${targetRowNumber} in the Google Sheet.`);\n}\n\nconst productName = targetRow.json.product_name;\n\nreturn [{\n  json: {\n    product_name: productName,\n    action: parsedAction.action,\n    feedback: parsedAction.feedback\n  }\n}];"
+            },
+            "id": "7",
+            "name": "Lookup Product Name",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                700,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{ $json.action }}",
+                            "value2": "approve"
+                        }
+                    ]
+                }
+            },
+            "id": "3",
+            "name": "If Approved",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                900,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "update",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "product_name": "={{ $('Lookup Product Name').item.json.product_name }}",
+                        "status": "✅ Approved"
+                    },
+                    "matchingColumns": [
+                        "product_name"
+                    ],
+                    "schema": [
+                        {
+                            "id": "product_name",
+                            "displayName": "product_name",
+                            "required": false,
+                            "defaultMatch": true,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "status",
+                            "displayName": "status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "4",
+            "name": "Mark Approved",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                1100,
+                150
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "update",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "product_name": "={{ $('Lookup Product Name').item.json.product_name }}",
+                        "status": "❌ Rejected",
+                        "Feedback": "={{ $('Lookup Product Name').item.json.feedback }}"
+                    },
+                    "matchingColumns": [
+                        "product_name"
+                    ],
+                    "schema": [
+                        {
+                            "id": "product_name",
+                            "displayName": "product_name",
+                            "required": false,
+                            "defaultMatch": true,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "status",
+                            "displayName": "status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        },
+                        {
+                            "id": "Feedback",
+                            "displayName": "Feedback",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "5",
+            "name": "Mark Rejected & Save Feedback",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                1100,
+                450
+            ]
+        }
+    ],
+    "pinData": {},
+    "connections": {
+        "Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Parse Webhook",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Read Google Sheet",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Read Google Sheet": {
+            "main": [
+                [
+                    {
+                        "node": "Lookup Product Name",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Lookup Product Name": {
+            "main": [
+                [
+                    {
+                        "node": "If Approved",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "If Approved": {
+            "main": [
+                [
+                    {
+                        "node": "Mark Approved",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Mark Rejected & Save Feedback",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "active": false,
+    "settings": {}
+}

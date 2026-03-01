@@ -1,0 +1,311 @@
+{
+    "name": "1. AliExpress Affiliate Auto-Poster",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "field": "minutes",
+                            "minutesInterval": 5
+                        }
+                    ]
+                }
+            },
+            "id": "10",
+            "name": "Schedule Trigger",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.2,
+            "position": [
+                100,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "read",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "options": {}
+            },
+            "id": "1",
+            "name": "Read Google Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                300,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// Filter: only process rows where 'status' column is empty\nconst items = $input.all();\nconst unprocessed = items.filter(item => {\n  const status = (item.json.status || '').toString().trim();\n  return status === '' && item.json.product_name;\n});\n\nif (unprocessed.length === 0) {\n  return [];\n}\n\nreturn [unprocessed[0]];"
+            },
+            "id": "11",
+            "name": "Find Unprocessed Row",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                500,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "url": "=https://tinyurl.com/api-create.php?url={{ encodeURIComponent($('Find Unprocessed Row').item.json.affiliate_link) }}",
+                "options": {
+                    "response": {
+                        "response": {
+                            "responseFormat": "text"
+                        }
+                    }
+                }
+            },
+            "id": "9",
+            "name": "Shorten Link",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                700,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "promptType": "define",
+                "text": "=Role: You are an expert copywriter specializing in eCommerce and Affiliate Marketing for the Israeli market. Your goal is to convert a raw product title and description into a viral, engaging, and high-converting post for WhatsApp groups.\n\nTask: Based on the product details provided below, write a catchy post in Hebrew.\n\nProduct Details:\nProduct Name: {{ $('Find Unprocessed Row').item.json.product_name }}\nKey Features/Benefits: {{ $('Find Unprocessed Row').item.json.product_features }}\nProduct Link: {{ $('Shorten Link').item.json.data }}\n\nIMPORTANT RULES:\n1. You MUST include the EXACT product link provided above in your output. Do NOT replace it with a placeholder.\n2. The link must appear at the very end of your post, after the CTA.\n\nWriting Guidelines:\n- Language: Use natural, modern, and \"slang-friendly\" Hebrew.\n- Structure: Hook -> Value Proposition -> Call to Action (CTA)\n- Constraint: Keep the post concise (max 100-150 words).\n\nOutput Format (Hebrew only, raw text, no markdown):\n[Hook line]\n\n[Body]\n\n[CTA line]\n[The exact product link]"
+            },
+            "id": "2",
+            "name": "Basic LLM Chain",
+            "type": "@n8n/n8n-nodes-langchain.chainLlm",
+            "typeVersion": 1.4,
+            "position": [
+                900,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-1.5-flash",
+                "options": {}
+            },
+            "id": "3",
+            "name": "Google Gemini Model",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                900,
+                420
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// ==========================================\n// SAFETY CONFIG - WhatsApp Target Group\n// ==========================================\n// TEST group ID: לינקים לבדיקה\nconst TEST_GROUP_ID = '120363423724788090@g.us';\n// ==========================================\n\n// --- SAFETY CHECKS ---\nif (!TEST_GROUP_ID) {\n  throw new Error('SAFETY STOP: TEST_GROUP_ID is empty!');\n}\nif (!TEST_GROUP_ID.endsWith('@g.us')) {\n  throw new Error('SAFETY STOP: TEST_GROUP_ID must end with @g.us');\n}\n\n// --- Get data from previous nodes ---\nconst items = $input.all();\nconst aiText = items[0].json.text || items[0].json.response || '';\n\nconst sheetsData = $('Find Unprocessed Row').first().json;\nconst imageUrl = sheetsData.image_url || '';\nconst shortLink = $('Shorten Link').first().json.data || sheetsData.affiliate_link || '';\nconst rowNumber = sheetsData.row_number || sheetsData['__rowIndex'];\n\n// Append the short link if missing\nlet finalText = aiText;\nif (shortLink && !aiText.includes(shortLink)) {\n  finalText = aiText + '\\n\\n👇 ' + shortLink;\n}\n\n// HITL Tracking: Append the invisible Row ID hash at the very end\n// Zero-width spaces or just at the bottom works. We'll use a clean hashtag.\nfinalText = finalText + `\\n\\n#R${rowNumber}`;\n\n// Build the API body\nlet apiBody;\nlet endpoint;\nif (imageUrl) {\n  endpoint = 'sendMedia';\n  apiBody = JSON.stringify({\n    number: TEST_GROUP_ID,\n    mediatype: 'image',\n    media: imageUrl,\n    caption: finalText\n  });\n} else {\n  endpoint = 'sendText';\n  apiBody = JSON.stringify({\n    number: TEST_GROUP_ID,\n    text: finalText\n  });\n}\n\nreturn [{\n  json: {\n    endpoint: endpoint,\n    apiBody: apiBody,\n    productName: sheetsData.product_name,\n    rowNumber: rowNumber,\n    finalText: finalText\n  }\n}];"
+            },
+            "id": "8",
+            "name": "Safety Guard + Prepare Send",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1100,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=http://evolution-api:8080/message/{{ $json.endpoint }}/AffiliateBot",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "apikey",
+                            "value": "my_secure_whatsapp_api_key_123"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={{ $json.apiBody }}",
+                "options": {}
+            },
+            "id": "5",
+            "name": "Send to WhatsApp",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                1300,
+                240
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "update",
+                "documentId": {
+                    "__rl": true,
+                    "value": "1OkMcCOAEAV7xMtzqhhPvNWW51mRff1dVU8WTuJJSZx0",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "ali_express_products",
+                    "mode": "name"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "product_name": "={{ $('Safety Guard + Prepare Send').item.json.productName }}",
+                        "status": "=⏳ Pending Approval",
+                        "Generated Text": "={{ $('Safety Guard + Prepare Send').item.json.finalText }}"
+                    },
+                    "matchingColumns": [
+                        "product_name"
+                    ],
+                    "schema": [
+                        {
+                            "id": "product_name",
+                            "displayName": "product_name",
+                            "required": false,
+                            "defaultMatch": true,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "status",
+                            "displayName": "status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        },
+                        {
+                            "id": "Generated Text",
+                            "displayName": "Generated Text",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": false
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "12",
+            "name": "Mark as Sent",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4.5,
+            "position": [
+                1500,
+                240
+            ]
+        }
+    ],
+    "pinData": {},
+    "connections": {
+        "Schedule Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Read Google Sheet",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Read Google Sheet": {
+            "main": [
+                [
+                    {
+                        "node": "Find Unprocessed Row",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Find Unprocessed Row": {
+            "main": [
+                [
+                    {
+                        "node": "Shorten Link",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Shorten Link": {
+            "main": [
+                [
+                    {
+                        "node": "Basic LLM Chain",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Basic LLM Chain": {
+            "main": [
+                [
+                    {
+                        "node": "Safety Guard + Prepare Send",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Safety Guard + Prepare Send": {
+            "main": [
+                [
+                    {
+                        "node": "Send to WhatsApp",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send to WhatsApp": {
+            "main": [
+                [
+                    {
+                        "node": "Mark as Sent",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Google Gemini Model": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "Basic LLM Chain",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "active": false,
+    "settings": {}
+}
